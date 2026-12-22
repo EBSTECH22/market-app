@@ -19,7 +19,12 @@ export async function GET() {
          and the only screens that could answer it were scoped to money the
          market currently owes or to an open payout run — so a vendor sitting
          at a zero balance appeared in neither. */
-      select: { id: true, code: true, businessName: true, contactName: true, email: true, phone: true, commissionPercent: true, active: true, allowSelfCheckout: true, portalLocked: true, rentFree: true, payoutsEnabled: true, payoutStatusNote: true, payoutNudgeAt: true },
+      /* The direct deposit form is now what decides whether somebody can be
+         paid, so its state belongs on the roster next to everything else the
+         chase list is built from. Last four digits only — the roster has no
+         business decrypting anything. */
+      select: { id: true, code: true, businessName: true, contactName: true, email: true, phone: true, commissionPercent: true, active: true, allowSelfCheckout: true, portalLocked: true, rentFree: true, payoutsEnabled: true, payoutStatusNote: true, payoutNudgeAt: true,
+        bankAccount: { select: { accountLast4: true, accountHolder: true, authorizedAt: true, revokedAt: true, checkMime: true } } },
     });
     const balances = await db.ledgerEntry.groupBy({ by: ["vendorId"], _sum: { amountCents: true } });
     const map = Object.fromEntries(balances.map((b) => [b.vendorId, b._sum.amountCents || 0]));
@@ -40,7 +45,13 @@ export async function GET() {
     const releasedMap = new Map<string, { boothLabel: string; at: Date | null }>(
       releasedRows.map((c) => [c.vendorId, { boothLabel: c.boothLabel, at: c.spaceReleasedAt }] as [string, { boothLabel: string; at: Date | null }])
     );
-    return NextResponse.json({ vendors: vendors.map((v) => ({ ...v, balance: map[v.id] || 0, applicationId: appByVendor[v.id] || emailMap[v.email.toLowerCase()] || null, portalLocked: v.portalLocked, hasSignedContract: signedSet.has(v.id), holdReleased: releasedMap.get(v.id) || null })) });
+    return NextResponse.json({ vendors: vendors.map(({ bankAccount, ...v }) => ({ ...v,
+      bankOnFile: !!bankAccount && !bankAccount.revokedAt,
+      bankLast4: bankAccount && !bankAccount.revokedAt ? bankAccount.accountLast4 : "",
+      bankHolder: bankAccount && !bankAccount.revokedAt ? bankAccount.accountHolder : "",
+      bankAuthorizedAt: bankAccount && !bankAccount.revokedAt ? bankAccount.authorizedAt : null,
+      bankHasCheck: !!(bankAccount && !bankAccount.revokedAt && bankAccount.checkMime),
+      balance: map[v.id] || 0, applicationId: appByVendor[v.id] || emailMap[v.email.toLowerCase()] || null, portalLocked: v.portalLocked, hasSignedContract: signedSet.has(v.id), holdReleased: releasedMap.get(v.id) || null })) });
   });
 }
 

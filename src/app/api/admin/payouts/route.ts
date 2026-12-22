@@ -432,6 +432,84 @@ export async function PATCH(req: NextRequest) {
     { const denied = await denyUnless("money"); if (denied) return denied; }
     const body = await req.json();
 
+    /* --------------------------------------- mark everyone paid by hand -- */
+    /*
+     * One bank run, one click.
+     *
+     * The market pays its vendors in a single batch from its own bank, so the
+     * thing that actually happens on the 15th is "I sent all of these at
+     * once". Marking twenty rows one at a time is the same twenty ledger
+     * entries with twenty more chances to miss one — and a vendor who gets
+     * missed is a vendor whose balance says they were never paid.
+     *
+     * STRIPE IS NOT A CHOICE HERE. Sending real money is `pay_all`, which has
+     * its own confirmation and its own failure handling. This posts a record
+     * of money that has already left, and conflating the two would make a
+     * bookkeeping button that moves money.
+     */
+    if (body.action === "mark_all_paid") {
+      const runId = String(body.runId || "");
+      const method = String(body.method || "").toUpperCase() as Method;
+      if (!MAX_METHODS.includes(method) || method === "STRIPE") {
+        return NextResponse.json({ error: "Pick how they were paid — cash, check, bank transfer, or applied to rent." }, { status: 400 });
+      }
+      const reference = String(body.reference || "").slice(0, 80);
+
+      const pending = await db.payout.findMany({
+        where: { runId, status: "PENDING", netCents: { gt: 0 } },
+        orderBy: { vendorCode: "asc" },
+      });
+      if (!pending.length) return NextResponse.json({ error: "Nothing left to mark on this run." }, { status: 400 });
+
+      const actor = await currentAuditActor();
+      const paidBy = actor.actorName || (actor.actorType === "OWNER_KEY" ? "Owner password" : "");
+
+      const paid: { vendorName: string; netCents: number }[] = [];
+      const skipped: string[] = [];
+      let totalCents = 0;
+
+      for (const p2 of pending) {
+        /* The same conditional claim the single-row path uses, per row. A
+           second click while the first is still running matches zero rows for
+           the ones already done rather than posting them twice. */
+        const claimed = await db.payout.updateMany({
+          where: { id: p2.id, status: "PENDING" },
+          data: { status: "PAID", method, reference, paidAt: new Date(), paidBy },
+        });
+        if (claimed.count === 0) { skipped.push(p2.vendorName); continue; }
+
+        const entry = await db.ledgerEntry.create({
+          data: {
+            vendorId: p2.vendorId,
+            type: "PAYOUT",
+            amountCents: -p2.netCents,
+            note: `Payout ${METHOD_LABEL[method]}${reference ? ` (${reference})` : ""}`,
+          },
+        });
+        await db.payout.update({ where: { id: p2.id }, data: { ledgerEntryId: entry.id } });
+        paid.push({ vendorName: p2.vendorName, netCents: p2.netCents });
+        totalCents += p2.netCents;
+      }
+
+      /* ONE audit row for the batch, not twenty. A day's work that reads as a
+         single line is a day's work somebody can actually check. */
+      if (paid.length > 0) {
+        await recordAudit(
+          {
+            action: "PAYOUT_PAID",
+            targetType: "PAYOUT_RUN",
+            targetId: runId,
+            targetLabel: `${paid.length} vendors`,
+            amountCents: totalCents,
+            detail: `Marked ${paid.length} ${paid.length === 1 ? "vendor" : "vendors"} paid by ${METHOD_LABEL[method]}${reference ? ` · ${reference}` : ""} — $${(totalCents / 100).toFixed(2)} posted to their ledgers`,
+          },
+          req
+        );
+      }
+
+      return NextResponse.json({ ok: true, paidCount: paid.length, paidCents: totalCents, skipped });
+    }
+
     /* ------------------------------------------------------- pay everyone -- */
     if (body.action === "pay_all") {
       const runId = String(body.runId || "");

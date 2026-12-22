@@ -10,6 +10,7 @@ import {
 import { money, fmtDate, fmtDateTime, fmtTime, plural } from "@/lib/format";
 import { useHashTab } from "@/lib/useHashTab";
 import { VendorMessages } from "@/components/vendor/VendorMessages";
+import { DirectDeposit } from "@/components/vendor/DirectDeposit";
 import { subscribeToPush } from "@/lib/pushclient";
 import { fmtLength, fmtSize, sqFt, bounds, centreOf, type Pt } from "@/lib/floorplan";
 
@@ -2992,10 +2993,19 @@ export default function VendorDashboard() {
                 )}
               </Card>
 
-              {/* ---- getting paid ---------------------------------------- */}
+              {/* ---- getting paid -----------------------------------------
+                  The market pays by bank transfer from its own account, so the
+                  form below is the one that matters and it comes first. */}
+              <DirectDeposit owedCents={Math.max(0, me.balance)} money={money} />
+
+              {/* The Stripe route is kept for anybody already connected through
+                  it — ripping it out would strand them — but it is no longer
+                  offered to anybody who isn't, which is why this whole card is
+                  hidden unless they already have an account. */}
+              {payAcct?.hasAccount ? (
               <Card
-                title="Where your money goes"
-                subtitle="Connect your bank once and your balance is sent to you automatically — no more waiting on a check."
+                title="Also connected through Stripe"
+                subtitle="From before the market moved to paying by bank transfer. Your direct deposit form above is what gets used now."
               >
                 <div className="stack g-4">
                   {payAcct?.payoutsEnabled ? (
@@ -3048,6 +3058,7 @@ export default function VendorDashboard() {
                   )}
                 </div>
               </Card>
+              ) : null}
 
               {/* The vendor is the first person who should know their space
                   isn't being held, not the last. Sits above the pay card, and

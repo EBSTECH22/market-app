@@ -584,6 +584,12 @@ export async function sendPayoutSetupEmail(
   owedCents: number,
   unfinished: boolean
 ) {
+  /* `unfinished` used to mean "Stripe is still waiting on a document". The
+     market pays by bank transfer now, so it means "started the form and never
+     finished it" — the wording differs, the signature doesn't, and no caller
+     had to change. */
+  void unfinished;
+
   const owedLine =
     owedCents > 0
       ? `<div style="text-align:left;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:14px;color:#92400e;">
@@ -593,24 +599,18 @@ export async function sendPayoutSetupEmail(
 
   const inner = `
     <div style="font-size:34px;line-height:1;">\ud83c\udfe6</div>
-    <h2 style="font-size:20px;font-weight:800;color:#111827;margin:6px 0 8px;letter-spacing:-0.02em;">${
-      unfinished ? "Your bank setup isn&rsquo;t finished" : "Set up direct deposit"
-    }</h2>
-    <p style="font-size:14px;color:#6b7280;margin:0 0 14px;">Hi ${businessName} — ${
-      unfinished
-        ? "you started connecting your bank but Stripe is still waiting on something. Finishing takes a minute."
-        : "connect your bank once and what you sell gets sent straight to you, instead of waiting on a check."
-    }</p>
+    <h2 style="font-size:20px;font-weight:800;color:#111827;margin:6px 0 8px;letter-spacing:-0.02em;">Set up direct deposit</h2>
+    <p style="font-size:14px;color:#6b7280;margin:0 0 14px;">Hi ${businessName} — we need your bank details so we can pay you what you sell. It takes two minutes, and it&rsquo;s a one-off.</p>
     ${owedLine}
     <div style="text-align:left;background:#fafafa;border:1px solid #e5e7eb;border-radius:12px;padding:16px 18px;margin-bottom:16px;font-size:13.5px;color:#374151;">
       <b style="display:block;margin-bottom:8px;">How to do it</b>
       1. Log in to your vendor portal<br>
       2. Open the <b>Money</b> tab<br>
-      3. Under <b>Where your money goes</b>, press the button<br>
-      4. Fill in Stripe&rsquo;s form — bank details and a photo ID
+      3. Fill in the <b>Direct deposit</b> form — the two numbers along the bottom of a check<br>
+      4. Type your name at the bottom to authorise the transfers
     </div>
     <a href="${baseUrl()}/vendor#money" style="display:inline-block;background:#111827;color:#ffffff;font-weight:600;font-size:15px;padding:14px 30px;border-radius:10px;text-decoration:none;">Open my Money tab</a>
-    <p style="font-size:12px;color:#9ca3af;margin:16px 0 0;">Direct deposit is how the market pays its vendors. Your bank details go to Stripe, not to us \u2014 we never see your account number or your ID.</p>`;
+    <p style="font-size:12px;color:#9ca3af;margin:16px 0 0;">Please don&rsquo;t send bank details by email or text — the form in your portal is the only place to put them. The market stores them encrypted and uses them for one thing: paying you.</p>`;
   await send(to, `Set up direct deposit \u00b7 Community Harvest`, shell(inner));
 }
 

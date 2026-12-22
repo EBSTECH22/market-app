@@ -8,17 +8,20 @@ import { sendPayoutSetupEmail } from "@/lib/email";
 export const dynamic = "force-dynamic";
 
 /**
- * "Please connect your bank."
+ * "Please fill in the direct deposit form."
  *
  * POST { vendorId }  → ask one vendor
  * POST { all: true } → ask everyone who still hasn't
  *
- * WHY THERE IS NO LINK IN THE EMAIL: Stripe's onboarding links are single-use,
- * expire within minutes, and are minted against the vendor's own logged-in
- * session. One generated here and posted into an email would be dead before
- * anybody opened it — and it would be a link that drops its holder into
- * somebody else's bank setup. The email points at their portal, where the
- * button mints a fresh one for whoever is actually signed in.
+ * WHO COUNTS AS DONE is the form on file, not Stripe. The market pays by bank
+ * transfer from its own account now, so a vendor who connected a bank through
+ * Stripe months ago still has to fill this in — the market has no way to read
+ * what Stripe holds. Treating a Stripe connection as "set up" would quietly
+ * leave those vendors unpayable and unchased, which is the worst of both.
+ *
+ * WHY THERE IS NO FORM IN THE EMAIL: account numbers typed into an email are
+ * account numbers sitting in two mailboxes for ever. The email points at the
+ * portal, behind their own login, and says so.
  *
  * "financials" rather than "market": this is chasing money owed out.
  */
@@ -32,22 +35,29 @@ export async function POST(req: NextRequest) {
     if (!all && !vendorId) return NextResponse.json({ error: "Which vendor?" }, { status: 400 });
 
     const vendors = await db.vendor.findMany({
-      where: all ? { active: true, payoutsEnabled: false } : { id: vendorId },
-      select: { id: true, code: true, businessName: true, email: true, payoutsEnabled: true, stripeAccountId: true },
+      where: all
+        ? { active: true, OR: [{ bankAccount: { is: null } }, { bankAccount: { revokedAt: { not: null } } }] }
+        : { id: vendorId },
+      select: {
+        id: true, code: true, businessName: true, email: true,
+        bankAccount: { select: { revokedAt: true } },
+      },
     });
     if (vendors.length === 0) {
       return NextResponse.json(
-        { error: all ? "Everybody's bank details are already in." : "Vendor not found." },
+        { error: all ? "Every vendor's direct deposit form is already in." : "Vendor not found." },
         { status: 400 }
       );
     }
 
-    /* Asking a vendor who is already connected is a mistake, not a choice — it
+    /* Asking a vendor whose form is already in is a mistake, not a choice — it
        reads to them as "we can't pay you" when the market can. */
-    const already = vendors.filter((v) => v.payoutsEnabled);
-    const targets = vendors.filter((v) => !v.payoutsEnabled);
+    const done = (v: { bankAccount: { revokedAt: Date | null } | null }) =>
+      !!v.bankAccount && !v.bankAccount.revokedAt;
+    const already = vendors.filter(done);
+    const targets = vendors.filter((v) => !done(v));
     if (targets.length === 0) {
-      return NextResponse.json({ error: "They're already set up for direct deposit." }, { status: 400 });
+      return NextResponse.json({ error: "Their direct deposit form is already in." }, { status: 400 });
     }
 
     /* What each one is owed, so the email can say so. One query for the lot. */
@@ -63,15 +73,7 @@ export async function POST(req: NextRequest) {
     for (const v of targets) {
       if (!v.email) { failed.push(v.code || v.businessName); continue; }
       try {
-        await sendPayoutSetupEmail(
-          v.email,
-          v.businessName,
-          owedOf.get(v.id) || 0,
-          /* They have a Stripe account but it isn't live yet, so the email says
-             "finish it" rather than "start it" — telling somebody to begin
-             something they are halfway through is how a nudge gets ignored. */
-          !!v.stripeAccountId
-        );
+        await sendPayoutSetupEmail(v.email, v.businessName, owedOf.get(v.id) || 0, false);
         sent.push(v.id);
       } catch {
         failed.push(v.code || v.businessName);

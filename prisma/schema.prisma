@@ -126,6 +126,54 @@ model Vendor {
   ledger            LedgerEntry[]
   contracts         Contract[]
   orders            Order[]
+  bankAccount       VendorBankAccount?
+}
+
+/// Where a vendor wants their money sent, and their signed say-so to send it.
+///
+/// ONE ROW PER VENDOR, and the numbers in it are ENCRYPTED. A routing number
+/// and an account number together are enough to pull money out of somebody's
+/// account, so they are never stored as the database can read them: the two
+/// `*Enc` columns hold AES-256-GCM ciphertext and the key lives in an
+/// environment variable, which means a dump of this table on its own is worth
+/// nothing. The `*Last4` columns exist so every screen in the app can identify
+/// an account without ever decrypting one.
+///
+/// The authorisation half of this row is not paperwork. NACHA requires a payer
+/// to hold the account holder's authorisation for an ACH credit and to keep it
+/// for two years, so the typed name, the moment and the address it came from
+/// are stored with the numbers they authorise rather than in a filing cabinet.
+model VendorBankAccount {
+  id             String   @id @default(cuid())
+  vendorId       String   @unique
+  vendor         Vendor   @relation(fields: [vendorId], references: [id])
+  /// The name as it appears on the account, which is not always the business
+  /// name — a sole trader's account is usually in their own name, and a bank
+  /// will bounce a credit where the two disagree.
+  accountHolder  String
+  bankName       String   @default("")
+  /// CHECKING | SAVINGS
+  accountType    String   @default("CHECKING")
+  routingEnc     String
+  routingLast4   String
+  accountEnc     String
+  accountLast4   String
+  /// What they typed as their signature, and when. Their authorisation to send
+  /// money to this account, kept with the account it authorises.
+  authorizedName String
+  authorizedAt   DateTime @default(now())
+  authorizedIp   String   @default("")
+  /// An optional voided check or bank letter, encrypted and stored here rather
+  /// than with the vendor's product photos: the gallery is served publicly, and
+  /// one mis-set `kind` would put somebody's account number on the internet.
+  checkMime      String   @default("")
+  checkEnc       String   @default("")
+  /// Set when the vendor replaces or withdraws these details. The row is kept
+  /// rather than deleted, because "which account did we pay in March" has to be
+  /// answerable after somebody changes banks.
+  revokedAt      DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }
 
 model Item {

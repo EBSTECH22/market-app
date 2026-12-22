@@ -442,3 +442,53 @@ export async function getTillSettings(): Promise<TillSettings> {
     printerKey: s("printerKey"),
   };
 }
+
+/* ------------------------------------------------- the owner password ----- */
+
+/**
+ * The shared owner password, changeable from inside the app.
+ *
+ * IT USED TO LIVE ONLY IN ADMIN_PASSWORD, a Vercel environment variable, which
+ * meant changing it was a trip to a dashboard and a redeploy — so in practice
+ * it never got changed, including after somebody who knew it stopped working
+ * here. A password nobody can rotate is a password everybody keeps.
+ *
+ * Stored as a scrypt hash, never in the clear. The environment variable stays
+ * as the fallback and the way back in: until somebody sets a password here,
+ * ADMIN_PASSWORD is still what works, and it is what the session cookie is
+ * keyed to, so nothing about an existing deploy changes until the owner
+ * decides to change it.
+ */
+export async function getOwnerPasswordHash(): Promise<string> {
+  const row = await db.setting.findUnique({ where: { key: "ownerPasswordHash" } });
+  return row?.value || "";
+}
+
+/** Seconds since the epoch when the password last changed. 0 means never. */
+export async function getOwnerPasswordChangedAt(): Promise<number> {
+  const row = await db.setting.findUnique({ where: { key: "ownerPasswordChangedAt" } });
+  const n = Number(row?.value || 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Store a new owner password.
+ *
+ * The change time is written in the same breath as the hash, because it is
+ * what logs every other device out: a session issued before this moment stops
+ * being an owner session. Writing one without the other would leave whoever
+ * the password was being changed away from still signed in.
+ */
+export async function setOwnerPassword(hash: string): Promise<void> {
+  const now = String(Math.floor(Date.now() / 1000));
+  await db.setting.upsert({
+    where: { key: "ownerPasswordHash" },
+    create: { key: "ownerPasswordHash", value: hash },
+    update: { value: hash },
+  });
+  await db.setting.upsert({
+    where: { key: "ownerPasswordChangedAt" },
+    create: { key: "ownerPasswordChangedAt", value: now },
+    update: { value: now },
+  });
+}

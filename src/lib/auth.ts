@@ -151,6 +151,29 @@ export function adminCookie(): { name: string; value: string } {
   return { name: ADMIN_COOKIE, value: issueSession("admin", adminToken()) };
 }
 
+/**
+ * When the current owner-password session was issued, in epoch seconds.
+ *
+ * Exists so changing the owner password can log other devices out. The check
+ * itself lives in currentRole(), which is async and can read the change time
+ * from the database; this only has to hand it the timestamp the cookie was
+ * signed with, which is already inside the signed payload and so cannot be
+ * edited by whoever holds the cookie.
+ *
+ * Returns null when there is no valid admin cookie — including a legacy v1
+ * cookie, which carries no issued-at. Those are treated as older than any
+ * password change, which is the safe direction: a cookie that cannot prove
+ * when it was issued does not get to outlive a password change.
+ */
+export function adminSessionIssuedAt(): number | null {
+  const raw = cookies().get(ADMIN_COOKIE)?.value;
+  if (!raw) return null;
+  const parts = raw.split(".");
+  if (parts.length !== 3) return 0;
+  const iat = Number(parts[1]);
+  return Number.isFinite(iat) ? iat : 0;
+}
+
 // ----- employee sessions (limited staff role) -----
 export function staffCookie(employeeId: string): { name: string; value: string } {
   return { name: STAFF_COOKIE, value: issueSession("staff", employeeId) };

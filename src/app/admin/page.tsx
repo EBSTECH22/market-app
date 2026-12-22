@@ -21,7 +21,7 @@ import { newSaleKey } from "@/lib/offline";
 import { NonPaymentNotice } from "@/components/NonPaymentNotice";
 import { PayrollRun, AddPunch } from "@/components/admin/PayrollRun";
 
-type Vendor = { id: string; code: string; businessName: string; contactName: string; email: string; phone: string; commissionPercent: number; active: boolean; allowSelfCheckout: boolean; rentFree?: boolean; marketFeePercent?: number | null; curbsideEnabled?: boolean; payoutsEnabled?: boolean; payoutStatusNote?: string; payoutNudgeAt?: string | null; balance: number; applicationId?: string | null; portalLocked?: boolean; hasSignedContract?: boolean; holdReleased?: { boothLabel: string; at: string | null } | null };
+type Vendor = { id: string; code: string; businessName: string; contactName: string; email: string; phone: string; commissionPercent: number; active: boolean; allowSelfCheckout: boolean; rentFree?: boolean; marketFeePercent?: number | null; curbsideEnabled?: boolean; payoutsEnabled?: boolean; payoutStatusNote?: string; payoutNudgeAt?: string | null; bankOnFile?: boolean; bankLast4?: string; bankHolder?: string; bankAuthorizedAt?: string | null; bankHasCheck?: boolean; balance: number; applicationId?: string | null; portalLocked?: boolean; hasSignedContract?: boolean; holdReleased?: { boothLabel: string; at: string | null } | null };
 type FloorItem = { id: string; sku: string; name: string; priceCents: number; basePriceCents?: number; salePercent?: number; quantity: number; taxClass?: string; vendorName: string; vendorCode: string; lowStockAt?: number; hasOptions?: boolean; discountLabel?: string };
 type Overview = { today: { count: number; totalCents: number; taxCents: number }; month: { count: number; totalCents: number; taxCents: number }; vendors: number; floor: FloorItem[] };
 /* `lineKey` is the ticket line's identity, NOT the sku. Two large lemonades
@@ -2168,7 +2168,9 @@ export default function AdminPage() {
   } | null>(null);
 
   // bank
-  const [bank, setBank] = useState<{ configured: boolean; available?: number; pending?: number; payouts?: { id: string; amount: number; status: string; arrival: string }[]; error?: string } | null>(null);
+  const [bank, setBank] = useState<{ configured: boolean; available?: number; pending?: number; owedToVendorsCents?: number; safeCents?: number; payouts?: { id: string; amount: number; status: string; arrival: string }[]; error?: string } | null>(null);
+  /* What the owner is about to send herself. Blank means "the safe amount". */
+  const [sweepDraft, setSweepDraft] = useState("");
 
   // vendor form
   const [vName, setVName] = useState(""); const [vContact, setVContact] = useState("");
@@ -2239,6 +2241,80 @@ export default function AdminPage() {
    * Stripe's onboarding links are single-use, die within minutes, and belong
    * to whoever is logged in when they're minted.
    */
+  /**
+   * Show one vendor's full bank details, once.
+   *
+   * Nothing on this screen holds a decrypted number: it is fetched when asked
+   * for, shown in a dialog, and gone when the dialog closes. The server writes
+   * the audit entry BEFORE it answers, so a disclosure is on the record even if
+   * the person looking closes the tab immediately afterwards.
+   */
+  const revealBank = async (v: Vendor) => {
+    const go = await dialog.confirm({
+      title: `Show ${v.businessName}'s bank details?`,
+      body: (
+        <>
+          <p>You&rsquo;ll see the full routing and account numbers so you can set them up as a payee at your bank.</p>
+          <p style={{ marginTop: 8 }}>
+            This gets logged in Activity with your name and the time. Make sure nobody is reading over your shoulder.
+          </p>
+        </>
+      ),
+      confirmLabel: "Show them",
+    });
+    if (!go) return;
+    setBusy(true);
+    try {
+      const { ok, data } = await safeFetch("/api/admin/vendor-bank", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vendorId: v.id, action: "reveal" }),
+      });
+      if (!ok) { toast.error("Couldn't show those", String(data.error || "")); return; }
+      await dialog.alert({
+        title: `${v.businessName} — direct deposit`,
+        body: (
+          <div className="stack g-2">
+            <DescList
+              items={[
+                { label: "Name on the account", value: String(data.accountHolder || "") },
+                { label: "Bank", value: String(data.bankName || "—") },
+                { label: "Type", value: String(data.typeLabel || "") },
+                { label: "Routing", value: <span className="mono">{String(data.routingNumber || "")}</span> },
+                { label: "Account", value: <span className="mono">{String(data.accountNumber || "")}</span> },
+                { label: "Authorised by", value: `${String(data.authorizedName || "")} · ${fmtDate(String(data.authorizedAt || ""))}` },
+              ]}
+            />
+            <p className="t-xs t-muted">
+              Type these into your bank once and set them up as a payee. Don&rsquo;t paste them into an email,
+              a spreadsheet or a chat — this screen is the record.
+            </p>
+          </div>
+        ),
+      });
+    } finally { setBusy(false); }
+  };
+
+  /** The voided check they attached, opened in its own tab. Also logged. */
+  const openBankCheck = async (v: Vendor) => {
+    setBusy(true);
+    try {
+      const { ok, data } = await safeFetch("/api/admin/vendor-bank", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vendorId: v.id, action: "check" }),
+      });
+      if (!ok) { toast.error("Couldn't open it", String(data.error || "")); return; }
+      const w = window.open();
+      if (!w) { toast.warn("Your browser blocked the window", "Allow pop-ups for this site and try again."); return; }
+      const url = String(data.dataUrl || "");
+      if (String(data.mime || "").startsWith("image/")) {
+        w.document.write(`<title>${v.code} — voided check</title><img src="${url}" style="max-width:100%">`);
+      } else {
+        w.document.write(`<title>${v.code} — voided check</title><embed src="${url}" style="width:100%;height:100vh">`);
+      }
+      w.document.close();
+    } finally { setBusy(false); }
+  };
+
   const nudgePayout = async (v?: Vendor) => {
     const count = vendors.filter((x) => x.active && !x.payoutsEnabled).length;
     const yes = await dialog.confirm({
@@ -2789,6 +2865,86 @@ export default function AdminPage() {
     } finally { setBusy(false); }
   };
 
+  /**
+   * Mark the whole run paid by hand, after the money left the market's bank.
+   *
+   * The counterpart to payEveryone: that one SENDS money, this one RECORDS
+   * money already sent. Keeping them apart in the code as well as on the
+   * screen is deliberate — the dangerous confusion here is a bookkeeping
+   * button that turns out to move money, so Stripe isn't even offered.
+   */
+  const markEveryonePaid = async () => {
+    const pending = payouts.filter((p) => p.status === "PENDING" && p.netCents > 0);
+    if (!pending.length) { toast.error("Nothing to mark", "Everyone on this run is already settled."); return; }
+    const total = pending.reduce((n, p) => n + p.netCents, 0);
+
+    const method = await dialog.choose({
+      title: `Mark ${plural(pending.length, "vendor")} paid`,
+      body: (
+        <p>
+          This records <b>{money(total)}</b> you have <i>already</i> paid and takes it off their balances.
+          It doesn&rsquo;t send anything.
+        </p>
+      ),
+      label: "How were they paid?",
+      options: [
+        { value: "ACH", label: "Bank transfer", hint: "The batch you sent from your bank" },
+        { value: "CHECK", label: "Checks", hint: "You'll be asked for a reference" },
+        { value: "CASH", label: "Cash", hint: "Out of the drawer or the safe" },
+        { value: "RENT_OFFSET", label: "Applied to rent", hint: "Kept against what they owe" },
+      ],
+      defaultValue: "ACH",
+      confirmLabel: "Next",
+    });
+    if (!method) return;
+
+    let reference = "";
+    if (method !== "CASH") {
+      const ref = await dialog.prompt({
+        title: "Reference",
+        body: <p>Whatever lets you find this batch on the bank statement later. It goes on every vendor&rsquo;s statement.</p>,
+        label: method === "CHECK" ? "Check numbers or batch" : "Reference",
+        placeholder: method === "CHECK" ? "1042–1061" : `Bank batch ${isoDate()}`,
+        confirmLabel: "Next",
+      });
+      if (ref === null) return;
+      reference = ref;
+    }
+
+    const yes = await dialog.confirm({
+      title: `Record ${money(total)} as paid?`,
+      body: (
+        <>
+          <p>{plural(pending.length, "vendor")} will have their balance reduced by what this run says they&rsquo;re owed.</p>
+          <p style={{ marginTop: 8 }}>
+            Only do this once the money has actually gone. It posts to their ledgers and shows on their
+            statements, and undoing it means an adjustment on every one of them.
+          </p>
+        </>
+      ),
+      confirmLabel: `Mark ${plural(pending.length, "vendor")} paid`,
+      tone: "warn",
+      typeToConfirm: "PAID",
+    });
+    if (!yes) return;
+
+    setBusy(true);
+    try {
+      const { ok, data } = await safeFetch("/api/admin/payouts", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_all_paid", runId: payRunId, method, reference }),
+      });
+      if (!ok) { toast.error("Couldn't mark them", String(data.error || "")); return; }
+      await loadPayouts(payRunId);
+      await loadAll();
+      const skipped = (data.skipped as string[]) || [];
+      toast.success(
+        `${plural(Number(data.paidCount) || 0, "vendor")} marked paid`,
+        `${money(Number(data.paidCents) || 0)} posted to their ledgers.${skipped.length ? ` ${plural(skipped.length, "vendor")} was already settled.` : ""}`
+      );
+    } finally { setBusy(false); }
+  };
+
   /** The whole run, in one go. */
   const payEveryone = async () => {
     const payable = payouts.filter((p) => p.status === "PENDING" && p.netCents > 0 && p.payoutsEnabled);
@@ -2982,8 +3138,62 @@ export default function AdminPage() {
       toast.success(`${p.vendorName} paid`, `${money(p.netCents)} posted to their ledger.`);
     } finally { setBusy(false); }
   };
+  const loadBank = useCallback(async () => {
+    const r = await fetch("/api/admin/stripe");
+    if (r.ok) setBank(await r.json());
+  }, []);
+
+  /**
+   * Send the market's own money from Stripe to the market's bank.
+   *
+   * The confirm spells out what is left behind, because the whole point of the
+   * card this sits on is that the balance is not all hers — and a figure read
+   * once at the top of a screen is not the same as one read again with a
+   * finger over the button.
+   */
+  const sweepToBank = async (cents: number) => {
+    const owed = bank?.owedToVendorsCents || 0;
+    const safe = bank?.safeCents || 0;
+    const over = cents > safe;
+    const yes = await dialog.confirm({
+      title: `Send ${money(cents)} to your bank?`,
+      tone: over ? "warn" : undefined,
+      body: (
+        <>
+          <p>
+            It usually lands within one business day. Stripe keeps{" "}
+            <b>{money(Math.max(0, (bank?.available || 0) - cents))}</b> after this.
+          </p>
+          {over ? (
+            <p style={{ marginTop: 8 }}>
+              <b>This is more than the market owns.</b> You owe vendors {money(owed)} and only{" "}
+              {money(safe)} of the balance is yours — sending this leaves the next payout run short.
+            </p>
+          ) : (
+            <p style={{ marginTop: 8 }}>
+              That leaves the {money(owed)} the vendors are owed where it is.
+            </p>
+          )}
+        </>
+      ),
+      confirmLabel: over ? "Send it anyway" : "Send it",
+    });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      const { ok, data } = await safeFetch("/api/admin/stripe", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amountCents: cents }),
+      });
+      if (!ok) { toast.error("Couldn't send it", String(data.error || "")); return; }
+      setSweepDraft("");
+      toast.success(`${money(cents)} on its way`, "It should be in the bank within a business day.");
+      await loadBank();
+    } finally { setBusy(false); }
+  };
+
   useEffect(() => {
-    if (authed && tab === "bank") fetch("/api/admin/stripe").then(async (r) => setBank(await r.json()));
+    if (authed && tab === "bank") void loadBank();
     if (authed && tab === "bank") fetch("/api/admin/settlement").then(async (r) => { if (r.ok) { const d = await r.json(); setSettle(d.rows); setRentRoll(d.rentRoll || null); } });
     if (authed && tab === "bank") fetch("/api/admin/rent-ledger").then(async (r) => { if (r.ok) setLedger(await r.json()); });
     if (authed && allowed("financials") && tab === "bank") void loadUpcoming();
@@ -4982,6 +5192,52 @@ export default function AdminPage() {
       setBanEnabled(!!b.enabled); setBanTitle(b.title || ""); setBanDate(b.dateLine || ""); setBanMessage(b.message || "");
     }
   }, []);
+  /* ---- the owner password ----------------------------------------------- */
+  const [ownerPw, setOwnerPw] = useState<{ setInApp: boolean; changedAt: string | null; minLength: number } | null>(null);
+  const loadOwnerPw = useCallback(async () => {
+    const r = await fetch("/api/admin/owner-password");
+    if (r.ok) setOwnerPw(await r.json());
+  }, []);
+  useEffect(() => { if (authed && allowed("config") && tab === "settings") void loadOwnerPw(); }, [authed, caps, tab, loadOwnerPw]);
+
+  const [pwCurrent, setPwCurrent] = useState("");
+  const [pwNext, setPwNext] = useState("");
+  const [pwConfirm, setPwConfirm] = useState("");
+
+  /**
+   * Change the shared owner password.
+   *
+   * The warning in the confirm is the important part of this: every other
+   * device signed in with the old password stops working the moment this
+   * saves, and on a market floor that is a till, a tablet and whatever is in
+   * the office. Better to know before than to find out at the counter.
+   */
+  const changeOwnerPassword = async () => {
+    const yes = await dialog.confirm({
+      title: "Change the owner password?",
+      tone: "warn",
+      body: (
+        <>
+          <p>Every other device signed in with the owner password gets signed out straight away — the till, the office computer, anyone&rsquo;s phone.</p>
+          <p style={{ marginTop: 8 }}>You&rsquo;ll stay signed in here. Make sure you can get back to the others.</p>
+        </>
+      ),
+      confirmLabel: "Change it",
+    });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      const { ok, data } = await safeFetch("/api/admin/owner-password", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: pwCurrent, newPassword: pwNext, confirmPassword: pwConfirm }),
+      });
+      if (!ok) { toast.error("Couldn't change it", String(data.error || "")); return; }
+      setPwCurrent(""); setPwNext(""); setPwConfirm("");
+      await loadOwnerPw();
+      toast.success("Owner password changed", "Everywhere else using it has been signed out.");
+    } finally { setBusy(false); }
+  };
+
   useEffect(() => { if (authed && allowed("config") && tab === "settings") loadBanner(); }, [authed, caps, tab, loadBanner]);
 
   const saveBanner = async () => {
@@ -8349,6 +8605,28 @@ export default function AdminPage() {
                             </span>
                           </div>
                         ) : null}
+
+                        {/* The other half of payday: money that has already
+                            left the market's own bank, written down. Separate
+                            from the send button above, and worded so the two
+                            can't be mistaken for each other at a glance. */}
+                        {pending.length ? (
+                          <div className="row wrap g-2" style={{ alignItems: "center" }}>
+                            <Button
+                              size={ready.length ? "md" : "lg"}
+                              variant={ready.length ? "secondary" : "primary"}
+                              icon="checkCircle"
+                              disabled={busy}
+                              onClick={() => void markEveryonePaid()}
+                            >
+                              Mark all {plural(pending.length, "vendor")} paid — {money(pending.reduce((n, p) => n + p.netCents, 0))}
+                            </Button>
+                            <span className="t-xs t-muted">
+                              For money you already sent from your bank, wrote checks for, or paid in cash. Records it
+                              and takes it off their balances — it doesn&rsquo;t send anything.
+                            </span>
+                          </div>
+                        ) : null}
                       </div>
                     );
                   })()}
@@ -8570,6 +8848,83 @@ export default function AdminPage() {
             <Note tone="error" title="Stripe wouldn't answer">{bank.error}</Note>
           ) : (
             <>
+              {/* ---- the market's own money -------------------------------
+                  Stripe shows a balance. It cannot show how much of that
+                  balance is the market's, because it has never heard of the
+                  vendors. That subtraction is the only reason this card
+                  exists, and it is the number to read before pressing
+                  anything. */}
+              {allowed("money") ? (() => {
+                const avail = bank.available || 0;
+                const owed = bank.owedToVendorsCents || 0;
+                const safe = bank.safeCents || 0;
+                const typed = Math.round(Number(sweepDraft.replace(/[^0-9.]/g, "")) * 100);
+                const amount = sweepDraft.trim() === "" ? safe : (Number.isFinite(typed) ? typed : 0);
+                return (
+                  <Card
+                    title="Send money to your bank"
+                    subtitle="For a Stripe account set to manual payouts — you decide when, and how much."
+                  >
+                    <div className="stack g-4">
+                      <div className="stats">
+                        <Stat
+                          label="Stripe can send today"
+                          value={money(avail)}
+                          sub={bank.pending ? `${money(bank.pending)} still clearing` : "Card sales clear in about two days"}
+                          icon="bank"
+                        />
+                        <Stat
+                          label="Owed to vendors"
+                          value={money(owed)}
+                          sub="Leave this where it is"
+                          icon="store"
+                        />
+                        <Stat
+                          feature
+                          label="Yours to take"
+                          value={money(safe)}
+                          sub={safe > 0 ? "After the vendors are covered" : "The balance is all vendor money"}
+                          icon="dollar"
+                        />
+                      </div>
+
+                      {safe <= 0 ? (
+                        <Note tone="warn" title="Nothing of this balance is yours yet">
+                          Every cent Stripe can send today is owed to vendors. Taking any of it leaves the next
+                          payout run short — card sales still clearing will change this in a day or two.
+                        </Note>
+                      ) : null}
+
+                      <div className="row wrap g-3" style={{ alignItems: "flex-end" }}>
+                        <Field label="Amount" hint={`Leave it blank to send the ${money(safe)} that's yours.`} className="grow">
+                          {(p2) => (
+                            <MoneyInput
+                              {...p2}
+                              inputMode="decimal"
+                              placeholder={(safe / 100).toFixed(2)}
+                              value={sweepDraft}
+                              onChange={(e) => setSweepDraft(e.target.value)}
+                            />
+                          )}
+                        </Field>
+                        <Button
+                          icon="bank"
+                          disabled={busy || amount <= 0 || amount > avail}
+                          onClick={() => void sweepToBank(amount)}
+                        >
+                          Send {amount > 0 ? money(amount) : ""} to my bank
+                        </Button>
+                      </div>
+
+                      <p className="t-xs t-muted">
+                        It usually lands within one business day. This is the market&rsquo;s own payout — the
+                        vendors are paid separately, under Vendor payouts.
+                      </p>
+                    </div>
+                  </Card>
+                );
+              })() : null}
+
               <Card
                 title="Deposits already made"
                 subtitle="Money Stripe has finished sending. Anything still on its way is at the top of this page."
@@ -8733,7 +9088,7 @@ export default function AdminPage() {
                   list you chase. Only offered when somebody is actually
                   outstanding — a button that always filters to nothing is just
                   another thing to read. */}
-              {vendors.some((v) => v.active && !v.payoutsEnabled) ? (
+              {vendors.some((v) => v.active && !v.bankOnFile) ? (
                 <Button
                   size="sm"
                   variant={bankOnly ? "primary" : "secondary"}
@@ -8743,13 +9098,13 @@ export default function AdminPage() {
                 >
                   {bankOnly
                     ? "Show everyone"
-                    : `No direct deposit (${vendors.filter((v) => v.active && !v.payoutsEnabled).length})`}
+                    : `No direct deposit form (${vendors.filter((v) => v.active && !v.bankOnFile).length})`}
                 </Button>
               ) : null}
               {/* Only offered on the filtered list, where it is obvious who is
                   about to be emailed. On the full roster it would be a button
                   that mails people you can't see. */}
-              {bankOnly && allowed("financials") && vendors.some((v) => v.active && !v.payoutsEnabled) ? (
+              {bankOnly && allowed("financials") && vendors.some((v) => v.active && !v.bankOnFile) ? (
                 <Button size="sm" variant="secondary" icon="mail" disabled={busy} onClick={() => void nudgePayout()}>
                   Ask them all
                 </Button>
@@ -8758,7 +9113,7 @@ export default function AdminPage() {
             <DataTable
               rows={[...vendors]
                 .filter((v) => v.active || showInactive)
-                .filter((v) => !bankOnly || !v.payoutsEnabled)
+                .filter((v) => !bankOnly || !v.bankOnFile)
                 .filter((v) => {
                   const q = vendorQ.trim().toLowerCase();
                   if (!q) return true;
@@ -8948,17 +9303,44 @@ export default function AdminPage() {
                   {v.active && allowed("financials") ? (
                     <div className="stack g-2">
                       <p className="t-label">How they get paid</p>
-                      {v.payoutsEnabled ? (
-                        <Note tone="success">
-                          Their bank is connected — payouts go straight to them.
-                        </Note>
+                      {v.bankOnFile ? (
+                        <>
+                          <Note tone="success" title="Direct deposit form is in">
+                            Paying <b>{v.bankHolder}</b>, account ending <b className="num">••••{v.bankLast4}</b>
+                            {v.bankAuthorizedAt ? <> — authorised {fmtDate(v.bankAuthorizedAt)}</> : null}.
+                            {v.bankHasCheck ? " A voided check is attached." : ""}
+                          </Note>
+                          {/* The numbers come out ONCE, to set them up as a
+                              payee at the bank, and the asking is logged. An
+                              account number that renders by default is an
+                              account number read by whoever walks past. */}
+                          <div className="row wrap g-2">
+                            {allowed("money") ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon="eye"
+                                disabled={busy}
+                                onClick={() => void revealBank(v)}
+                              >
+                                Show the full numbers
+                              </Button>
+                            ) : null}
+                            {v.bankHasCheck && allowed("money") ? (
+                              <Button size="sm" variant="secondary" icon="receipt" disabled={busy} onClick={() => void openBankCheck(v)}>
+                                Voided check
+                              </Button>
+                            ) : null}
+                          </div>
+                          <span className="t-dim t-xs">
+                            Viewing them is recorded in Activity with your name against it.
+                          </span>
+                        </>
                       ) : (
                         <>
-                          <Note tone="warn" title="No direct deposit yet">
-                            {v.payoutStatusNote
-                              ? <>Stripe is still waiting on something: {v.payoutStatusNote}</>
-                              : <>They have to connect a bank from the Money tab of their own portal — there is no link
-                                 anyone can send them, because Stripe&rsquo;s are single-use and tied to their login.</>}
+                          <Note tone="warn" title="No direct deposit form yet">
+                            They fill it in from the Money tab of their own portal — never by email or text.
+                            Until it&rsquo;s in, there is nowhere to send their money.
                             {v.balance > 0 ? <> They&rsquo;re owed <b>{money(v.balance)}</b> in the meantime.</> : null}
                           </Note>
                           <Button
@@ -8968,7 +9350,7 @@ export default function AdminPage() {
                             onClick={() => void nudgePayout(v)}
                             style={{ alignSelf: "flex-start" }}
                           >
-                            {v.payoutNudgeAt ? "Ask them again" : "Ask them to set it up"}
+                            {v.payoutNudgeAt ? "Ask them again" : "Ask them to fill it in"}
                           </Button>
                           {v.payoutNudgeAt ? (
                             <span className="t-dim t-xs">Last asked {relTime(v.payoutNudgeAt)}.</span>
@@ -11799,6 +12181,83 @@ export default function AdminPage() {
 
           return (
             <>
+              {/* ---- the owner password ---------------------------------
+                  It lived only in a Vercel environment variable, which meant
+                  changing it was a trip to a dashboard and a redeploy — so it
+                  never got changed, including when somebody who knew it
+                  stopped working here. */}
+              {allowed("config") ? (
+                <Card
+                  className="mb-4"
+                  title="Owner password"
+                  subtitle="The shared password for this admin area. Changing it signs out every other device using it."
+                >
+                  <div className="stack g-3">
+                    {ownerPw && !ownerPw.setInApp ? (
+                      <Note tone="info">
+                        You&rsquo;re still on the password set in Vercel. Changing it here takes over from that —
+                        the old one stops working everywhere.
+                      </Note>
+                    ) : null}
+                    {ownerPw?.changedAt ? (
+                      <p className="t-xs t-muted">Last changed {fmtDateTime(ownerPw.changedAt)}.</p>
+                    ) : null}
+
+                    <Field label="Current password">
+                      {(p2) => (
+                        <Input
+                          {...p2}
+                          type="password"
+                          autoComplete="current-password"
+                          value={pwCurrent}
+                          onChange={(e) => setPwCurrent(e.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <div className="row wrap g-3">
+                      <Field label="New password" hint={`At least ${ownerPw?.minLength ?? 10} characters.`} className="grow">
+                        {(p2) => (
+                          <Input
+                            {...p2}
+                            type="password"
+                            autoComplete="new-password"
+                            value={pwNext}
+                            onChange={(e) => setPwNext(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                      <Field label="New password again" className="grow">
+                        {(p2) => (
+                          <Input
+                            {...p2}
+                            type="password"
+                            autoComplete="new-password"
+                            value={pwConfirm}
+                            onChange={(e) => setPwConfirm(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                    </div>
+
+                    <Button
+                      icon="lock"
+                      disabled={busy || !pwCurrent || pwNext.length < (ownerPw?.minLength ?? 10) || pwNext !== pwConfirm}
+                      onClick={() => void changeOwnerPassword()}
+                      style={{ alignSelf: "flex-start" }}
+                    >
+                      Change the password
+                    </Button>
+
+                    <p className="t-xs t-muted">
+                      Staff with their own accounts aren&rsquo;t affected — this is only the shared owner password.
+                      Leave ADMIN_PASSWORD set in Vercel: once you change the password here that old one no longer
+                      works, but the app still needs the variable present. If this password is ever lost, clearing
+                      it in the database puts you back on the Vercel one.
+                    </p>
+                  </div>
+                </Card>
+              ) : null}
+
               <Card
                 className="mb-4"
                 title="Food tax rate"

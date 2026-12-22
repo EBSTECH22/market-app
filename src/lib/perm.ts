@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { isAdmin, currentEmployeeId } from "@/lib/auth";
+import { isAdmin, currentEmployeeId, adminSessionIssuedAt } from "@/lib/auth";
+import { getOwnerPasswordChangedAt } from "@/lib/settings";
 import { type Role, type Capability, can, normalizeRole } from "@/lib/roles";
 
 /**
@@ -20,7 +21,21 @@ export type { Role, Capability } from "@/lib/roles";
  * is deliberately not being removed.
  */
 export async function currentRole(): Promise<Role | null> {
-  if (isAdmin()) return "OWNER";
+  if (isAdmin()) {
+    /* CHANGING THE OWNER PASSWORD LOGS THE OTHER DEVICES OUT, and this is
+       where that happens. The cookie is still validly signed — nothing can
+       reach into another browser and delete it — so instead a session issued
+       before the password changed stops counting as an owner session. Without
+       this, changing the password would stop the old one working at the login
+       screen while leaving anybody already signed in exactly where they were,
+       which is the one case the owner is changing it for. */
+    const changedAt = await getOwnerPasswordChangedAt();
+    if (changedAt > 0) {
+      const issuedAt = adminSessionIssuedAt();
+      if (issuedAt === null || issuedAt < changedAt) return null;
+    }
+    return "OWNER";
+  }
   const empId = currentEmployeeId();
   if (!empId) return null;
   const emp = await db.employee.findUnique({
