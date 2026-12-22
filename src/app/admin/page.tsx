@@ -2911,6 +2911,18 @@ export default function AdminPage() {
       reference = ref;
     }
 
+    const paidOn = await dialog.prompt({
+      title: "What date did you pay them?",
+      body: <p>The day the money left your bank. Backdate it and the whole batch lands in that month&rsquo;s statements and figures.</p>,
+      label: "Date paid",
+      type: "date",
+      defaultValue: isoDate(),
+      required: true,
+      confirmLabel: "Next",
+      validate: (v) => (v > isoDate() ? "That's in the future — record it once it's been paid." : null),
+    });
+    if (paidOn === null) return;
+
     const yes = await dialog.confirm({
       title: `Record ${money(total)} as paid?`,
       body: (
@@ -2932,7 +2944,7 @@ export default function AdminPage() {
     try {
       const { ok, data } = await safeFetch("/api/admin/payouts", {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "mark_all_paid", runId: payRunId, method, reference }),
+        body: JSON.stringify({ action: "mark_all_paid", runId: payRunId, method, reference, paidOn }),
       });
       if (!ok) { toast.error("Couldn't mark them", String(data.error || "")); return; }
       await loadPayouts(payRunId);
@@ -3126,11 +3138,25 @@ export default function AdminPage() {
       reference = ref;
     }
 
+    /* The day the money moved, which is the day it belongs on their statement
+       — not the day somebody got round to recording it. */
+    const paidOn = await dialog.prompt({
+      title: `What date was ${p.vendorName} paid?`,
+      body: <p>Backdate it and the entry lands in that month&rsquo;s statement and figures, not this one.</p>,
+      label: "Date paid",
+      type: "date",
+      defaultValue: isoDate(),
+      required: true,
+      confirmLabel: "Mark paid",
+      validate: (v) => (v > isoDate() ? "That's in the future — record it once it's been paid." : null),
+    });
+    if (paidOn === null) return;
+
     setBusy(true);
     try {
       const { ok, data } = await safeFetch("/api/admin/payouts", {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ payoutId: p.id, method, reference }),
+        body: JSON.stringify({ payoutId: p.id, method, reference, paidOn }),
       });
       if (!ok) { toast.error("Couldn't mark it paid", String(data.error || "")); return; }
       await loadPayouts(payRunId);
@@ -4582,6 +4608,30 @@ export default function AdminPage() {
       }
     }
 
+    /* WHEN IT HAPPENED. A check written on the 15th and entered on the 22nd
+       belongs on the 15th — on that month's statement, in that month's
+       month-end, and inside a payout run covering it. Asked for on the two
+       types that are money actually moving; a rent charge and an adjustment
+       are bookkeeping done on the day they're done. */
+    let paidOn = "";
+    if (asksHow) {
+      const d = await dialog.prompt({
+        title: type === "PAYOUT" ? "What date did you pay them?" : "What date did they pay?",
+        body: <p>Today if it just happened. Backdate it and the entry lands in that month&rsquo;s statement and figures, not this one.</p>,
+        label: "Date paid",
+        type: "date",
+        defaultValue: isoDate(),
+        required: true,
+        confirmLabel: "Next",
+        validate: (v) => {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return "Pick a valid date.";
+          return v > isoDate() ? "That's in the future — enter it once it's been paid." : null;
+        },
+      });
+      if (d === null) return;
+      paidOn = d;
+    }
+
     const defaultNote =
       type === "RENT_PAYMENT" ? `Rent paid — ${how.toLowerCase()}`
       : type === "PAYOUT" ? `Paid by ${how.toLowerCase()}${ref ? ` — ${how === "Check" ? `check ${ref}` : ref}` : ""}`
@@ -4601,7 +4651,7 @@ export default function AdminPage() {
     try {
       const { ok, data } = await safeFetch(`/api/admin/vendors/${v.id}/ledger`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, amountDollars: String(cents / 100), note }),
+        body: JSON.stringify({ type, amountDollars: String(cents / 100), note, paidOn }),
       });
       if (!ok) { toast.error("Couldn't post that entry", String(data.error || "")); return; }
       toast.success(`${money(cents)} posted to ${v.businessName}`, note || undefined);

@@ -4,6 +4,26 @@ import { runRoute } from "@/lib/handler";
 import { denyUnless } from "@/lib/perm";
 import { recordAudit, currentAuditActor } from "@/lib/audit";
 import { centralInputToDate, centralDayEnd, centralMonthStart } from "@/lib/time";
+
+/**
+ * The day a hand-recorded payment actually moved, or null for "now".
+ *
+ * The ledger entry carries this as its createdAt, which is what every
+ * statement, month-end figure and payout window reads — so a run marked paid
+ * a week late still lands in the month the money left. Future dates are
+ * refused: a payment that has not happened is not a payment.
+ */
+function paidOnDate(raw: unknown): { at: Date | null; error: string | null } {
+  const day = String(raw || "").trim();
+  if (!day) return { at: null, error: null };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { at: null, error: "Use a date like 2026-11-15." };
+  const when = centralInputToDate(`${day}T12:00`);
+  if (Number.isNaN(when.getTime())) return { at: null, error: "That date doesn't look right." };
+  if (when.getTime() > Date.now() + 60 * 60 * 1000) {
+    return { at: null, error: "That date is in the future — record it once it's actually been paid." };
+  }
+  return { at: when, error: null };
+}
 import { transferToVendor, stripeBalanceCents, getPayoutFee, feeFor, refreshAccountStatus } from "@/lib/payouts";
 
 export const dynamic = "force-dynamic";
@@ -454,6 +474,9 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: "Pick how they were paid — cash, check, bank transfer, or applied to rent." }, { status: 400 });
       }
       const reference = String(body.reference || "").slice(0, 80);
+      const when = paidOnDate(body.paidOn);
+      if (when.error) return NextResponse.json({ error: when.error }, { status: 400 });
+      const paidAt = when.at || new Date();
 
       const pending = await db.payout.findMany({
         where: { runId, status: "PENDING", netCents: { gt: 0 } },
@@ -474,7 +497,7 @@ export async function PATCH(req: NextRequest) {
            the ones already done rather than posting them twice. */
         const claimed = await db.payout.updateMany({
           where: { id: p2.id, status: "PENDING" },
-          data: { status: "PAID", method, reference, paidAt: new Date(), paidBy },
+          data: { status: "PAID", method, reference, paidAt, paidBy },
         });
         if (claimed.count === 0) { skipped.push(p2.vendorName); continue; }
 
@@ -484,6 +507,7 @@ export async function PATCH(req: NextRequest) {
             type: "PAYOUT",
             amountCents: -p2.netCents,
             note: `Payout ${METHOD_LABEL[method]}${reference ? ` (${reference})` : ""}`,
+            createdAt: paidAt,
           },
         });
         await db.payout.update({ where: { id: p2.id }, data: { ledgerEntryId: entry.id } });
@@ -591,6 +615,9 @@ export async function PATCH(req: NextRequest) {
     const actor = await currentAuditActor();
     const paidBy = actor.actorName || (actor.actorType === "OWNER_KEY" ? "Owner password" : "");
     const reference = String(body.reference || "").slice(0, 80);
+    const one = paidOnDate(body.paidOn);
+    if (one.error) return NextResponse.json({ error: one.error }, { status: 400 });
+    const onePaidAt = one.at || new Date();
 
     /* ---------------------------------------------- paid by bank transfer -- */
     if (method === "STRIPE") {
@@ -614,7 +641,7 @@ export async function PATCH(req: NextRequest) {
         status: "PAID",
         method,
         reference,
-        paidAt: new Date(),
+        paidAt: onePaidAt,
         paidBy,
       },
     });
@@ -630,6 +657,7 @@ export async function PATCH(req: NextRequest) {
         type: "PAYOUT",
         amountCents: -payout.netCents,
         note: `Payout ${METHOD_LABEL[method]}${reference ? ` (${reference})` : ""}`,
+        createdAt: onePaidAt,
       },
     });
     await db.payout.update({ where: { id: payout.id }, data: { ledgerEntryId: entry.id } });
