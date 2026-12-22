@@ -4542,31 +4542,56 @@ export default function AdminPage() {
     });
     if (cents === null) return;
 
-    /* How it arrived, on a payment. It ends up in the statement note, which is
-       the only place anyone will look when a vendor says "I paid that in
-       cash in October". */
+    /* How the money moved, on anything that IS money moving. It ends up in the
+       statement note, which is the only place anyone looks when a vendor says
+       "I paid that in cash in October" — or asks which check the market paid
+       them with. Money out needs this as much as money in did; leaving it off
+       payouts meant typing "check 1042" into a free-text box from memory, and
+       a check number nobody wrote down is a check number nobody can find. */
+    const asksHow = type === "RENT_PAYMENT" || type === "PAYOUT";
     let how = "";
-    if (type === "RENT_PAYMENT") {
+    let ref = "";
+    if (asksHow) {
       how = (await dialog.choose({
-        title: "How did they pay?",
+        title: type === "PAYOUT" ? "How did you pay them?" : "How did they pay?",
         label: "Method",
         options: [
-          { value: "Cash", label: "Cash" },
+          { value: "Cash", label: "Cash", hint: type === "PAYOUT" ? "Out of the drawer or the safe" : undefined },
           { value: "Check", label: "Check" },
           { value: "Bank transfer", label: "Bank transfer", hint: "Zelle, Venmo, ACH" },
           { value: "Other", label: "Other" },
         ],
-        defaultValue: "Cash",
+        defaultValue: type === "PAYOUT" ? "Check" : "Cash",
         confirmLabel: "Next",
       })) || "";
       if (!how) return;
+
+      /* Cash has no reference to give, so it isn't asked for. Everything else
+         has something that finds it on a statement later, and blank is
+         allowed — a prompt you can't skip is a prompt people put junk in. */
+      if (type === "PAYOUT" && (how === "Check" || how === "Bank transfer")) {
+        const r = await dialog.prompt({
+          title: how === "Check" ? "Check number" : "Reference",
+          body: <p>Whatever lets you find this on the bank statement later. Leave it blank if you haven&rsquo;t got one.</p>,
+          label: how === "Check" ? "Check number" : "Reference",
+          placeholder: how === "Check" ? "1042" : "Zelle 10/15",
+          confirmLabel: "Next",
+        });
+        if (r === null) return;
+        ref = r.trim();
+      }
     }
+
+    const defaultNote =
+      type === "RENT_PAYMENT" ? `Rent paid — ${how.toLowerCase()}`
+      : type === "PAYOUT" ? `Paid by ${how.toLowerCase()}${ref ? ` — ${how === "Check" ? `check ${ref}` : ref}` : ""}`
+      : copy.note;
 
     const note = await dialog.prompt({
       title: "What should this say on their statement?",
       body: `${money(cents)} — ${copy.title.toLowerCase()}.`,
       label: "Note",
-      defaultValue: type === "RENT_PAYMENT" ? `Rent paid — ${how.toLowerCase()}` : copy.note,
+      defaultValue: defaultNote,
       placeholder: "Booth rent for October",
       confirmLabel: "Post to ledger",
     });
